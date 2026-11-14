@@ -21,8 +21,6 @@ env/
 ENV/
 
 # Variables de entorno
-.env
-.env.local
 
 # Logs
 *.log
@@ -32,7 +30,6 @@ stderr.log
 public/
 tmp/
 .idea/
-.vscode/
 
 # Archivos temporales
 branch_structure.json
