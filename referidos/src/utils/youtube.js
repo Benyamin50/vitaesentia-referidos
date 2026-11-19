@@ -53,3 +53,19 @@ export const ordenarVideos = (videos) =>
       Number(a.orden) - Number(b.orden) ||
       String(a.id).localeCompare(String(b.id)),
   )
+
+export function moverVideoEnCatalogo(videos, id, direccion) {
+  const lista = ordenarVideos(videos)
+  const indice = lista.findIndex((video) => video.id === id)
+  const destino = indice + direccion
+  if (
+    ![1, -1].includes(direccion) ||
+    indice < 0 ||
+    destino < 0 ||
+    destino >= lista.length
+  )
+    return null
+  const [video] = lista.splice(indice, 1)
+  lista.splice(destino, 0, video)
+  return lista.map((item, orden) => ({ ...item, orden }))
+}

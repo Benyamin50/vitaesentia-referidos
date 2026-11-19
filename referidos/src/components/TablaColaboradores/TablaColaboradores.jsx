@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom'
 import { api } from '../../services/api'
 import {
   claveCacheReferidos,
-  leerCacheReferidos,
   guardarCacheReferidos,
   mezclarReferidos,
   idReferido,
@@ -27,8 +26,6 @@ const dashboardIcons = {
   close: 'M6 6l12 12 M6 18L18 6',
   save: 'M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2 M7 21v-8h10v8 M7 3v5h8V3',
   shield: 'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z M8 12l3 3 5-6',
-  refresh:
-    'M20 7v5h-5 M4 17v-5h5 M6 7a7 7 0 0 1 12-2l2 2 M4 17l2 2a7 7 0 0 0 12-2',
   video: 'M3 5h18v14H3z M10 9l5 3-5 3z',
 }
 
@@ -64,17 +61,13 @@ export default function TablaColaboradores() {
       ? usuarioId
       : colaboradorCodigo
   const claveCache = claveCacheReferidos(usuarioCache, colaboradorRol)
-  const cacheInicialRef = useRef(null)
-  if (!cacheInicialRef.current)
-    cacheInicialRef.current = leerCacheReferidos(localStorage, claveCache)
 
   const [colaboradores, setColaboradores] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [showReferidos, setShowReferidos] = useState(null)
-  const [referidos, setReferidosState] = useState(
-    cacheInicialRef.current.referidos,
-  )
+  // Una entrada al panel siempre empieza sin datos de visitas anteriores.
+  const [referidos, setReferidosState] = useState({})
   const [guardandoReferidos, setGuardandoReferidos] = useState({})
   const [cargandoReferidos, setCargandoReferidos] = useState({})
   const [erroresReferidos, setErroresReferidos] = useState({})
@@ -86,31 +79,17 @@ export default function TablaColaboradores() {
   const [modalColaboradorAbierto, setModalColaboradorAbierto] = useState(false)
   const [creandoColaborador, setCreandoColaborador] = useState(false)
   const [errorNuevoColab, setErrorNuevoColab] = useState('')
-  const [actualizandoDatos, setActualizandoDatos] = useState(false)
-  const [operacionesPendientes, setOperacionesPendientes] = useState(0)
   const [guardandoColaboradores, setGuardandoColaboradores] = useState({})
   const [mensajesReferidos, setMensajesReferidos] = useState({})
-  const [videosOcupados, setVideosOcupados] = useState(false)
-  const [revisionVideos, setRevisionVideos] = useState(0)
   const crearDialogRef = useRef(null)
   const operacionesRef = useRef(new Set())
-  const actualizandoRef = useRef(false)
-  const referidosConfirmadosRef = useRef(null)
-  if (!referidosConfirmadosRef.current) {
-    referidosConfirmadosRef.current = new Map(
-      Object.values(cacheInicialRef.current.referidos).flatMap((lista) =>
-        lista.map((ref) => [
-          String(ref.id),
-          { estado: ref.estado || '', observaciones: ref.observaciones || '' },
-        ]),
-      ),
-    )
-  }
+  const referidosConfirmadosRef = useRef(new Map())
   const cambiosPendientesRef = useRef(new Map())
   const versionesReferidosRef = useRef(new Map())
   const cargaInicialRef = useRef(null)
-  const referidosRef = useRef(cacheInicialRef.current.referidos)
-  const ultimoIdsRef = useRef(cacheInicialRef.current.ultimoIds)
+  const referidosRef = useRef({})
+  const ultimoIdsRef = useRef({})
+  const cacheIniciadaRef = useRef(false)
   const solicitudesReferidosRef = useRef(new Map())
   const gruposEliminadosRef = useRef(new Set())
   const sesionCacheRef = useRef({
@@ -207,25 +186,19 @@ export default function TablaColaboradores() {
   }
 
   const iniciarOperacion = (clave) => {
-    if (actualizandoRef.current || operacionesRef.current.has(clave))
-      return false
+    if (operacionesRef.current.has(clave)) return false
     operacionesRef.current.add(clave)
-    setOperacionesPendientes(operacionesRef.current.size)
     return true
   }
 
   const finalizarOperacion = (clave) => {
     operacionesRef.current.delete(clave)
-    setOperacionesPendientes(operacionesRef.current.size)
   }
 
-  const leerReferidos = (
-    codigo,
-    ultimoId = ultimoIdsRef.current[codigo] || 0,
-  ) =>
+  const leerReferidos = (codigo) =>
     codigo.startsWith('id:')
-      ? api.getReferidosPorId(codigo.slice(3), ultimoId)
-      : api.getReferidos(codigo, ultimoId)
+      ? api.getReferidosPorId(codigo.slice(3), 0)
+      : api.getReferidos(codigo, 0)
 
   const datosGestion = (ref) => ({
     estado: ref.estado || '',
@@ -271,10 +244,8 @@ export default function TablaColaboradores() {
 
   const integrarReferidos = (codigo, recibidos, versionesAlSolicitar) => {
     if (!sesionCacheVigente() || gruposEliminadosRef.current.has(codigo)) return
-    // Validar toda la respuesta antes de avanzar el cursor o tocar la caché.
+    // La respuesta completa reemplaza el grupo: incluye ediciones y eliminaciones.
     const ids = recibidos.map((ref) => idReferido(ref.id))
-    const anteriores = referidosRef.current[codigo] || []
-    const existentes = new Set(anteriores.map((ref) => idReferido(ref.id)))
     const nuevos = recibidos.map((ref) => {
       const id = String(idReferido(ref.id))
       const pendiente = cambiosPendientesRef.current.get(id)
@@ -285,86 +256,15 @@ export default function TablaColaboradores() {
           ...ref,
           ...(pendiente || referidosConfirmadosRef.current.get(id)),
         }
-      if (!existentes.has(Number(id)))
-        referidosConfirmadosRef.current.set(id, datosGestion(ref))
+      referidosConfirmadosRef.current.set(id, datosGestion(ref))
       return ref
     })
-    const lista = mezclarReferidos(anteriores, nuevos)
+    const lista = mezclarReferidos([], nuevos)
     ultimoIdsRef.current[codigo] = ids.reduce(
       (mayor, id) => Math.max(mayor, id),
-      ultimoIdsRef.current[codigo] || 0,
+      0,
     )
-    if (recibidos.length || !referidosRef.current[codigo]) {
-      actualizarReferidos((prev) => ({ ...prev, [codigo]: lista }))
-    }
-  }
-
-  const actualizarDatos = async () => {
-    if (
-      !esAdmin ||
-      actualizandoRef.current ||
-      videosOcupados ||
-      operacionesRef.current.size ||
-      Object.values(cargandoReferidos).some(Boolean)
-    )
-      return
-    actualizandoRef.current = true
-    setActualizandoDatos(true)
-    try {
-      const versionesAlSolicitar = new Map(versionesReferidosRef.current)
-      const nuevosColaboradores = await api.getColaboradores()
-      const clavesValidas = new Set([
-        colaboradorCodigo,
-        ...nuevosColaboradores.flatMap((colab) => [
-          colab.codigo_unico,
-          `id:${colab.id}`,
-        ]),
-      ])
-      // Primero comprobamos el directorio por si alguien elimino un colaborador.
-      const claves = [
-        ...new Set([
-          ...Object.keys(referidosRef.current),
-          ...Object.keys(erroresReferidos),
-          ...(['detalle', 'mis-referidos'].includes(seccionActiva) &&
-          codigoReferidosActivo
-            ? [codigoReferidosActivo]
-            : []),
-        ]),
-      ].filter((codigo) => clavesValidas.has(codigo))
-      const listasValidas = await Promise.all(
-        claves.map(async (codigo) => [codigo, await leerReferidos(codigo)]),
-      )
-      if (!sesionCacheVigente()) return
-      setColaboradores(nuevosColaboradores)
-      ultimoIdsRef.current = Object.fromEntries(
-        Object.entries(ultimoIdsRef.current).filter(([codigo]) =>
-          clavesValidas.has(codigo),
-        ),
-      )
-      actualizarReferidos((prev) =>
-        Object.fromEntries(
-          Object.entries(prev).filter(([codigo]) => clavesValidas.has(codigo)),
-        ),
-      )
-      for (const [codigo, lista] of listasValidas)
-        integrarReferidos(codigo, lista, versionesAlSolicitar)
-      setErroresReferidos((prev) => {
-        const errores = { ...prev }
-        for (const [codigo] of listasValidas) delete errores[codigo]
-        return errores
-      })
-      setMensajesReferidos({})
-      setRevisionVideos((revision) => revision + 1)
-      if (seccionActiva === 'detalle' && !clavesValidas.has(showReferidos)) {
-        setShowReferidos(null)
-        setSeccionActiva('colaboradores')
-      }
-    } catch (err) {
-      alert('No se pudieron actualizar los datos: ' + err.message)
-    } finally {
-      actualizandoRef.current = false
-      setActualizandoDatos(false)
-    }
+    actualizarReferidos((prev) => ({ ...prev, [codigo]: lista }))
   }
 
   const formatearFecha = (fecha) => {
@@ -387,10 +287,16 @@ export default function TablaColaboradores() {
 
   const exportarPDF = async () => {
     try {
-      // Usamos el código del colaborador logueado
-      const data = await api.getReferidos(colaboradorCodigo)
+      // Exportar los datos de esta visita sin iniciar otra sincronización.
+      await solicitudesReferidosRef.current.get(colaboradorCodigo)
+      const data = referidosRef.current[colaboradorCodigo]
+      if (!data) {
+        throw new Error(
+          'No se pudieron cargar tus referidos. Abre Mis Referidos para reintentar.',
+        )
+      }
 
-      if (!data || data.length === 0) {
+      if (data.length === 0) {
         alert('No hay referidos para exportar')
         return
       }
@@ -727,6 +633,9 @@ export default function TablaColaboradores() {
       return solicitudesReferidosRef.current.get(codigo)
     if (!sesionCacheVigente() || gruposEliminadosRef.current.has(codigo))
       return Promise.resolve()
+    // Solo se reutilizan grupos descargados por completo durante esta visita.
+    // React conserva los borradores; localStorage refleja sus valores guardados.
+    if (referidosRef.current[codigo]) return Promise.resolve()
     const versionesAlSolicitar = new Map(versionesReferidosRef.current)
     const solicitud = (async () => {
       setCargandoReferidos((prev) => ({ ...prev, [codigo]: true }))
@@ -760,9 +669,13 @@ export default function TablaColaboradores() {
   }
 
   useEffect(() => {
+    if (!cacheIniciadaRef.current) {
+      cacheIniciadaRef.current = true
+      // Reemplazar la caché persistida sin hidratar datos de una visita anterior.
+      persistirReferidos()
+    }
     cargarColaboradores()
-    for (const codigo of Object.keys(referidosRef.current))
-      cargarReferidos(codigo)
+    cargarReferidos(colaboradorCodigo)
   }, [])
 
   const renderListaReferidos = (codigo) => {
@@ -779,7 +692,7 @@ export default function TablaColaboradores() {
         </button>
       </div>
     ) : cargandoReferidos[codigo] ? (
-      <p role="status">Buscando nuevos referidos...</p>
+      <p role="status">Cargando referidos actualizados...</p>
     ) : null
     if (!referidos[codigo]) {
       return (
@@ -870,9 +783,7 @@ export default function TablaColaboradores() {
                       id={`estado-${ref.id}`}
                       className="referido-estado"
                       value={ref.estado || ''}
-                      disabled={
-                        !!guardandoReferidos[ref.id] || actualizandoDatos
-                      }
+                      disabled={!!guardandoReferidos[ref.id]}
                       onChange={(e) =>
                         actualizarReferidoLocal(
                           codigo,
@@ -898,9 +809,7 @@ export default function TablaColaboradores() {
                       rows={4}
                       maxLength={5000}
                       value={ref.observaciones || ''}
-                      disabled={
-                        !!guardandoReferidos[ref.id] || actualizandoDatos
-                      }
+                      disabled={!!guardandoReferidos[ref.id]}
                       onChange={(e) =>
                         actualizarReferidoLocal(
                           codigo,
@@ -920,9 +829,7 @@ export default function TablaColaboradores() {
                       <button
                         type="button"
                         className="btn-guardar"
-                        disabled={
-                          !!guardandoReferidos[ref.id] || actualizandoDatos
-                        }
+                        disabled={!!guardandoReferidos[ref.id]}
                         onClick={() => guardarReferido(ref, codigo)}
                       >
                         <DashboardIcon name="save" size={16} />
@@ -1076,23 +983,6 @@ export default function TablaColaboradores() {
             <span className="topbar-section">{tituloSeccion}</span>
           </div>
           <div className="topbar-user">
-            {esAdmin && (
-              <button
-                type="button"
-                className="btn-pdf dashboard-refresh"
-                disabled={
-                  actualizandoDatos ||
-                  videosOcupados ||
-                  operacionesPendientes > 0 ||
-                  Object.values(cargandoReferidos).some(Boolean)
-                }
-                onClick={actualizarDatos}
-                aria-busy={actualizandoDatos}
-              >
-                <DashboardIcon name="refresh" size={17} />
-                {actualizandoDatos ? 'Actualizando...' : 'Actualizar datos'}
-              </button>
-            )}
             <span className="user-avatar" aria-hidden="true">
               {inicialesUsuario}
             </span>
@@ -1110,12 +1000,7 @@ export default function TablaColaboradores() {
         <main className="dashboard-content">
           {esAdmin && (
             <div hidden={seccionActiva !== 'videos'}>
-              <GestionVideos
-                active={seccionActiva === 'videos'}
-                refreshing={actualizandoDatos}
-                refreshKey={revisionVideos}
-                onBusyChange={setVideosOcupados}
-              />
+              <GestionVideos active={seccionActiva === 'videos'} />
             </div>
           )}
           {seccionActiva === 'resumen' && (
@@ -1266,7 +1151,7 @@ export default function TablaColaboradores() {
                       id="nuevo-colaborador-trigger"
                       type="button"
                       className="btn-primary"
-                      disabled={creandoColaborador || actualizandoDatos}
+                      disabled={creandoColaborador}
                       onClick={abrirModalColaborador}
                     >
                       <DashboardIcon name="plus" size={18} />
@@ -1411,9 +1296,7 @@ export default function TablaColaboradores() {
                               <button
                                 type="button"
                                 className="btn-pdf directory-details-button"
-                                disabled={
-                                  !!colab.pendiente || actualizandoDatos
-                                }
+                                disabled={!!colab.pendiente}
                                 aria-label={`Abrir ficha de ${colab.nombre}`}
                                 onClick={() => abrirReferidos(colab)}
                               >
@@ -1440,8 +1323,7 @@ export default function TablaColaboradores() {
                                     className="btn-editar"
                                     disabled={
                                       !!colab.pendiente ||
-                                      !!guardandoColaboradores[colab.id] ||
-                                      actualizandoDatos
+                                      !!guardandoColaboradores[colab.id]
                                     }
                                     onClick={() => editarColaborador(colab)}
                                   >
@@ -1452,8 +1334,7 @@ export default function TablaColaboradores() {
                                     className="btn-eliminar"
                                     disabled={
                                       !!colab.pendiente ||
-                                      !!guardandoColaboradores[colab.id] ||
-                                      actualizandoDatos
+                                      !!guardandoColaboradores[colab.id]
                                     }
                                     onClick={() =>
                                       eliminarColaborador(

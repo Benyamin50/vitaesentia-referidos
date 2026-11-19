@@ -30,7 +30,7 @@ test('mezcla IDs numéricos y de texto sin duplicados, preservando las ediciones
   assert.equal(viejo.estado, 'Vendido')
 })
 
-test('datos y cursores sobreviven al montaje y no retroceden al borrar el ID mayor', () => {
+test('la serialización conserva datos y cursores sin recalcularlos al leer', () => {
   const local = storage(), clave = claveCacheReferidos(1, 'admin')
   guardarCacheReferidos(local, clave, { OWN: [{ id: 44 }] }, { OWN: 45 })
   assert.deepEqual(leerCacheReferidos(local, clave), {

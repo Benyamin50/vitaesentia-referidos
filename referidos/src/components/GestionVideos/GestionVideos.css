@@ -37,6 +37,18 @@
   color: #64748b;
   line-height: 1.6;
 }
+.vita-dashboard .gestion-video-form-hint,
+.vita-dashboard .gestion-video-list-hint {
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.7;
+  margin: 6px 0 12px;
+}
+.vita-dashboard .gestion-video-form-hint {
+  padding: 12px 14px;
+  background: #f1f6fd;
+  border-radius: 10px;
+}
 .vita-dashboard .gestion-video-preview {
   width: 100%;
   aspect-ratio: 16 / 9;
@@ -94,6 +106,41 @@
   max-width: 320px;
   overflow-wrap: anywhere;
   font-size: 13px;
+}
+.vita-dashboard .gestion-video-position {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.vita-dashboard .gestion-video-position > span {
+  font-size: 13px;
+  font-weight: 700;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+.vita-dashboard .gestion-video-order-actions {
+  display: flex;
+  gap: 4px;
+}
+.vita-dashboard .gestion-video-order-actions button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid #dce6f1;
+  border-radius: 9px;
+  background: #f8fafc;
+  color: #0056b3;
+  transition: background 160ms ease, border-color 160ms ease;
+}
+.vita-dashboard .gestion-video-order-actions button:hover:not(:disabled) {
+  background: #eaf2fc;
+  border-color: #80b3e6;
+}
+.vita-dashboard .gestion-video-order-actions button:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .vita-dashboard .gestion-video-form-card label {

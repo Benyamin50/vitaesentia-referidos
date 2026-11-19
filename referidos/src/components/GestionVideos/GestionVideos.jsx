@@ -1,16 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../services/api'
-import { getYouTubeId, ordenarVideos } from '../../utils/youtube'
+import {
+  getYouTubeId,
+  ordenarVideos,
+  moverVideoEnCatalogo,
+} from '../../utils/youtube'
 import './GestionVideos.css'
 
-const formularioVacio = { titulo: '', url_youtube: '', orden: '0' }
+const formularioVacio = { titulo: '', url_youtube: '' }
 
-export default function GestionVideos({
-  active,
-  refreshing = false,
-  refreshKey = 0,
-  onBusyChange,
-}) {
+export default function GestionVideos({ active }) {
   const [videos, setVideos] = useState([])
   const [form, setForm] = useState(formularioVacio)
   const [editandoId, setEditandoId] = useState(null)
@@ -19,23 +18,20 @@ export default function GestionVideos({
   const [error, setError] = useState('')
   const [mensaje, setMensaje] = useState('')
   const [reintento, setReintento] = useState(0)
+  const [requiereActualizar, setRequiereActualizar] = useState(false)
   const cargaConfirmadaRef = useRef(null)
   const operacionRef = useRef(false)
   const tituloRef = useRef(null)
-  const ocupado = cargando || guardando || refreshing
+  const ocupado = cargando || guardando
+  const bloqueado = ocupado || requiereActualizar
   const previewId = getYouTubeId(form.url_youtube)
-
-  useEffect(() => {
-    onBusyChange?.(ocupado)
-    return () => onBusyChange?.(false)
-  }, [ocupado, onBusyChange])
 
   useEffect(() => {
     if (!active) {
       setCargando(false)
       return
     }
-    if (cargaConfirmadaRef.current === `${refreshKey}:${reintento}`) return
+    if (cargaConfirmadaRef.current === reintento) return
     const controller = new AbortController()
     setCargando(true)
     setError('')
@@ -44,7 +40,8 @@ export default function GestionVideos({
       .then((data) => {
         if (controller.signal.aborted) return
         setVideos(ordenarVideos(data))
-        cargaConfirmadaRef.current = `${refreshKey}:${reintento}`
+        setRequiereActualizar(false)
+        cargaConfirmadaRef.current = reintento
       })
       .catch((err) => {
         if (!controller.signal.aborted) setError(err.message)
@@ -53,7 +50,7 @@ export default function GestionVideos({
         if (!controller.signal.aborted) setCargando(false)
       })
     return () => controller.abort()
-  }, [active, refreshKey, reintento])
+  }, [active, reintento])
 
   const limpiarFormulario = () => {
     setEditandoId(null)
@@ -62,25 +59,10 @@ export default function GestionVideos({
 
   const guardar = async (event) => {
     event.preventDefault()
-    if (operacionRef.current || cargando || refreshing) return
-    const orden = Number(form.orden)
-    if (
-      !form.titulo.trim() ||
-      !previewId ||
-      form.orden === '' ||
-      !Number.isInteger(orden) ||
-      orden < 0 ||
-      orden > 2147483647
-    ) {
-      setError(
-        'Completa el título, una URL de YouTube válida y un orden entero mayor o igual a 0.',
-      )
+    if (operacionRef.current || cargando || requiereActualizar) return
+    if (!form.titulo.trim() || !previewId) {
+      setError('Completa el título y una URL de YouTube válida.')
       return
-    }
-    const datos = {
-      titulo: form.titulo.trim(),
-      url_youtube: `https://www.youtube.com/watch?v=${previewId}`,
-      orden,
     }
     const anterior = videos.find((video) => video.id === editandoId)
     if (editandoId !== null && !anterior) {
@@ -89,6 +71,23 @@ export default function GestionVideos({
       )
       limpiarFormulario()
       return
+    }
+    const orden = anterior
+      ? Number(anterior.orden)
+      : videos.reduce(
+          (mayor, video) => Math.max(mayor, Number(video.orden)),
+          -1,
+        ) + 1
+    if (!Number.isInteger(orden) || orden < 0 || orden > 2147483647) {
+      setError(
+        'Reordena el catálogo con las flechas antes de agregar otro video.',
+      )
+      return
+    }
+    const datos = {
+      titulo: form.titulo.trim(),
+      url_youtube: `https://www.youtube.com/watch?v=${previewId}`,
+      orden,
     }
     const id = editandoId ?? `temporal-${crypto.randomUUID()}`
     const borrador = { ...form }
@@ -139,7 +138,6 @@ export default function GestionVideos({
     setForm({
       titulo: video.titulo,
       url_youtube: video.url_youtube,
-      orden: String(video.orden),
     })
     setError('')
     setMensaje('')
@@ -150,7 +148,7 @@ export default function GestionVideos({
     if (
       operacionRef.current ||
       cargando ||
-      refreshing ||
+      requiereActualizar ||
       !window.confirm(`¿Eliminar el video "${video.titulo}"?`)
     )
       return
@@ -167,6 +165,69 @@ export default function GestionVideos({
       setVideos((prev) => ordenarVideos([...prev, video]))
       setMensaje('')
       setError(err.message)
+    } finally {
+      operacionRef.current = false
+      setGuardando(false)
+    }
+  }
+
+  const moverVideo = async (video, direccion) => {
+    if (operacionRef.current || cargando || requiereActualizar) return
+    const anteriores = ordenarVideos(videos)
+    const siguientes = moverVideoEnCatalogo(anteriores, video.id, direccion)
+    if (!siguientes) return
+    const cambios = siguientes.filter(
+      (item) =>
+        Number(anteriores.find((anterior) => anterior.id === item.id).orden) !==
+        item.orden,
+    )
+    const intentados = []
+    operacionRef.current = true
+    setGuardando(true)
+    setError('')
+    setMensaje('Guardando el orden de reproducción...')
+    setVideos(
+      siguientes.map((item) => ({
+        ...item,
+        pendiente: cambios.some((cambio) => cambio.id === item.id),
+      })),
+    )
+    try {
+      for (const item of cambios) {
+        // Incluir la petición fallida: un timeout puede ocurrir después de escribir.
+        intentados.push(anteriores.find((anterior) => anterior.id === item.id))
+        await api.editarVideo(item.id, {
+          titulo: item.titulo,
+          url_youtube: item.url_youtube,
+          orden: item.orden,
+        })
+      }
+      setVideos(siguientes)
+      setMensaje('Orden de reproducción actualizado.')
+    } catch (err) {
+      const restaurados = await Promise.allSettled(
+        intentados.map((item) =>
+          api.editarVideo(item.id, {
+            titulo: item.titulo,
+            url_youtube: item.url_youtube,
+            orden: Number(item.orden),
+          }),
+        ),
+      )
+      setVideos(anteriores)
+      setMensaje('')
+      if (restaurados.some((resultado) => resultado.status === 'rejected')) {
+        setError(
+          'No se pudo confirmar el orden guardado. Vuelve a abrir esta sección o recarga la página antes de continuar.',
+        )
+        setRequiereActualizar(true)
+        // La siguiente entrada a la sección consulta el catálogo completo.
+        cargaConfirmadaRef.current = null
+      } else {
+        setError(
+          `No se pudo cambiar el orden. Se restauró la posición anterior. ${err.message}`,
+        )
+      }
     } finally {
       operacionRef.current = false
       setGuardando(false)
@@ -191,7 +252,7 @@ export default function GestionVideos({
             disabled={ocupado}
             onClick={() => setReintento((valor) => valor + 1)}
           >
-            Actualizar catálogo
+            Reintentar
           </button>
         </div>
       )}
@@ -214,7 +275,7 @@ export default function GestionVideos({
               value={form.titulo}
               maxLength={200}
               required
-              disabled={ocupado}
+              disabled={bloqueado}
               onChange={(e) =>
                 setForm((prev) => ({ ...prev, titulo: e.target.value }))
               }
@@ -228,7 +289,7 @@ export default function GestionVideos({
               placeholder="https://www.youtube.com/watch?v=..."
               maxLength={2048}
               required
-              disabled={ocupado}
+              disabled={bloqueado}
               onChange={(e) =>
                 setForm((prev) => ({ ...prev, url_youtube: e.target.value }))
               }
@@ -237,21 +298,10 @@ export default function GestionVideos({
             <small id="video-url-ayuda">
               Acepta enlaces de YouTube, youtu.be y Shorts.
             </small>
-            <label htmlFor="video-orden">Orden</label>
-            <input
-              id="video-orden"
-              type="number"
-              min="0"
-              max="2147483647"
-              step="1"
-              value={form.orden}
-              required
-              disabled={ocupado}
-              onChange={(e) =>
-                setForm((prev) => ({ ...prev, orden: e.target.value }))
-              }
-            />
-            <small>Los números menores aparecen primero.</small>
+            <p className="gestion-video-form-hint">
+              Los nuevos videos se agregan al final. Usa las flechas del
+              catálogo para cambiar su posición.
+            </p>
             {previewId && (
               <img
                 className="gestion-video-preview"
@@ -260,7 +310,11 @@ export default function GestionVideos({
               />
             )}
             <div className="gestion-video-form-actions">
-              <button type="submit" className="btn-primary" disabled={ocupado}>
+              <button
+                type="submit"
+                className="btn-primary"
+                disabled={bloqueado}
+              >
                 {guardando
                   ? 'Guardando...'
                   : editandoId !== null
@@ -271,7 +325,7 @@ export default function GestionVideos({
                 <button
                   type="button"
                   className="btn-pdf"
-                  disabled={ocupado}
+                  disabled={bloqueado}
                   onClick={limpiarFormulario}
                 >
                   Cancelar edición
@@ -288,6 +342,10 @@ export default function GestionVideos({
             <h2 id="video-list-title">Catálogo</h2>
             <span className="record-count">{videos.length} videos</span>
           </div>
+          <p className="gestion-video-list-hint" id="video-orden-ayuda">
+            Define el recorrido de tus referidos. Los cambios de orden se
+            guardan automáticamente.
+          </p>
           {!cargando && videos.length === 0 ? (
             <p className="empty-state">
               Todavía no hay videos. Agrega el primero desde el formulario.
@@ -301,15 +359,64 @@ export default function GestionVideos({
               <table>
                 <thead>
                   <tr>
-                    <th scope="col">Orden</th>
+                    <th scope="col">Posición</th>
                     <th scope="col">Video</th>
                     <th scope="col">Acciones</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {ordenarVideos(videos).map((video) => (
+                  {ordenarVideos(videos).map((video, index) => (
                     <tr key={video.id} aria-busy={!!video.pendiente}>
-                      <td>{video.orden}</td>
+                      <td>
+                        <div className="gestion-video-position">
+                          <span>{String(index + 1).padStart(2, '0')}</span>
+                          <div
+                            className="gestion-video-order-actions"
+                            aria-describedby="video-orden-ayuda"
+                          >
+                            <button
+                              type="button"
+                              disabled={bloqueado || index === 0}
+                              onClick={() => moverVideo(video, -1)}
+                              aria-label={`Subir ${video.titulo}`}
+                              title="Subir una posición"
+                            >
+                              <svg
+                                width="16"
+                                height="16"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.8"
+                                aria-hidden="true"
+                              >
+                                <path d="m6 12 6-6 6 6M12 6v14" />
+                              </svg>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={
+                                bloqueado || index === videos.length - 1
+                              }
+                              onClick={() => moverVideo(video, 1)}
+                              aria-label={`Bajar ${video.titulo}`}
+                              title="Bajar una posición"
+                            >
+                              <svg
+                                width="16"
+                                height="16"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.8"
+                                aria-hidden="true"
+                              >
+                                <path d="m6 12 6 6 6-6M12 18V4" />
+                              </svg>
+                            </button>
+                          </div>
+                        </div>
+                      </td>
                       <td>
                         <strong>{video.titulo}</strong>
                         <a
@@ -326,7 +433,7 @@ export default function GestionVideos({
                           <button
                             type="button"
                             className="btn-editar"
-                            disabled={ocupado || video.pendiente}
+                            disabled={bloqueado || video.pendiente}
                             onClick={() => editar(video)}
                             aria-label={`Editar ${video.titulo}`}
                           >
@@ -335,7 +442,7 @@ export default function GestionVideos({
                           <button
                             type="button"
                             className="btn-eliminar"
-                            disabled={ocupado || video.pendiente}
+                            disabled={bloqueado || video.pendiente}
                             onClick={() => eliminar(video)}
                             aria-label={`Eliminar ${video.titulo}`}
                           >

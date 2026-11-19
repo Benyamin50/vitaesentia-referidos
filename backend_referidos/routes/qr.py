@@ -6,6 +6,7 @@ import re
 import requests
 import secrets
 from sheets_api import verificar_colaborador, registrar_referido, verificar_video_token
+from mailer import enviar_correo_bienvenida
 
 
 def _firmador_formulario():
@@ -164,10 +165,20 @@ def register_qr_routes(app):
                     mensaje = 'No pudimos confirmar el guardado. Reintenta con este mismo formulario; se conservará el identificador de tu envío.'
                     status = 502
                 else:
-                    response = redirect(
-                        'https://www.vitaesentia.com/vitaesentiaref/videos-referidos?' + urlencode({'token': token}),
-                        code=303,
+                    url_videos = (
+                        'https://www.vitaesentia.com/vitaesentiaref/videos-referidos?'
+                        + urlencode({'token': token})
                     )
+                    try:
+                        enviar_correo_bienvenida(datos['email'], datos['nombre'], url_videos)
+                    except Exception as error:
+                        # El registro ya está confirmado. No repetirlo ni exponer
+                        # la contraseña, el destinatario o el token en los logs.
+                        app.logger.warning(
+                            'Referido guardado; no se pudo enviar el correo de bienvenida (%s).',
+                            type(error).__name__,
+                        )
+                    response = redirect(url_videos, code=303)
                     response.headers['Cache-Control'] = 'no-store'
                     return response
 

@@ -72,6 +72,17 @@ test('una lista invalida se rechaza antes de reemplazar los datos locales', asyn
   await assert.rejects(api.getReferidosPorId(2), /Lista de referidos/)
 })
 
+test('las cargas de entrada consultan datos completos sin caché HTTP', async () => {
+  respond([])
+  await api.getColaboradores()
+  await api.getVideos()
+  await api.getReferidos('OWN')
+  await api.getReferidosPorId(2)
+  assert.ok(calls.every(([, options]) => options.cache === 'no-store'))
+  assert.ok(calls[2][0].endsWith('?ultimo_id=0'))
+  assert.ok(calls[3][0].endsWith('?ultimo_id=0'))
+})
+
 test('ambas consultas envían el cursor y no usan la caché HTTP', async () => {
   respond([{ id: 46 }])
   await api.getReferidos('OWN &', 45)
@@ -83,7 +94,7 @@ test('ambas consultas envían el cursor y no usan la caché HTTP', async () => {
   assert.ok(calls.every(([, options]) => options.cache === 'no-store'))
 })
 
-test('204 conserva los datos existentes sin intentar leer JSON', async () => {
+test('204 devuelve una lista vacía sin intentar leer JSON', async () => {
   globalThis.fetch = async () => ({ status: 204, json() { throw new Error('No debe leerse') } })
   assert.deepEqual(await api.getReferidos('OWN', 45), [])
   assert.deepEqual(await api.getReferidosPorId(2, 45), [])

@@ -54,7 +54,8 @@ export const api = {
   async getVideos({ token, signal } = {}) {
     const response = await fetch(`${API_BASE_URL}/videos`, {
       headers: token ? { 'X-Video-Token': token } : getAuthHeaders(),
-      signal
+      signal,
+      cache: 'no-store'
     });
     const data = await handleResponse(response, { redirectOn401: !token });
     if (!Array.isArray(data)) throw new Error('Lista de videos inválida.');
@@ -88,7 +89,8 @@ export const api = {
 
   async getColaboradores() {
     const response = await fetch(`${API_BASE_URL}/colaboradores`, {
-      headers: getAuthHeaders()
+      headers: getAuthHeaders(),
+      cache: 'no-store'
     });
     const data = await handleResponse(response);
     if (!Array.isArray(data)) throw new Error('Lista de colaboradores inválida.');
@@ -105,7 +107,7 @@ export const api = {
     const colaborador = resultado.colaborador || resultado.data || resultado;
     const codigo = colaborador.codigo_unico || colaborador.codigo;
     if (colaborador.id == null || !codigo) {
-      throw new Error('La respuesta no contiene el ID y código del colaborador. Usa Actualizar datos para comprobar su creación.');
+      throw new Error('La respuesta no contiene el ID y código del colaborador. Recarga la página para comprobar su creación.');
     }
     return { ...colaborador, codigo_unico: codigo };
   },

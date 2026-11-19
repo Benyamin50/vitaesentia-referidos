@@ -4,8 +4,40 @@ import { getYouTubeId, ordenarVideos } from '../../utils/youtube'
 import logoVitaesentia from '../../assets/vitaesentia-logo.png'
 import './PaginaVideos.css'
 
+function PortadaVideo({ youtubeId }) {
+  const [calidad, setCalidad] = useState('maxresdefault')
+  if (!calidad)
+    return (
+      <span className="playlist-cover-fallback" aria-hidden="true">
+        V
+      </span>
+    )
+  return (
+    <img
+      src={`https://img.youtube.com/vi/${youtubeId}/${calidad}.jpg`}
+      alt=""
+      width="320"
+      height="180"
+      loading="lazy"
+      decoding="async"
+      onLoad={(event) => {
+        // Algunos videos devuelven una imagen de 120px cuando no existe maxres.
+        if (
+          calidad === 'maxresdefault' &&
+          event.currentTarget.naturalWidth <= 120
+        )
+          setCalidad('hqdefault')
+      }}
+      onError={() =>
+        setCalidad(calidad === 'maxresdefault' ? 'hqdefault' : null)
+      }
+    />
+  )
+}
+
 export default function PaginaVideos() {
   const [videos, setVideos] = useState([])
+  const [videoActivoId, setVideoActivoId] = useState(null)
   const [estado, setEstado] = useState('cargando')
   const [mensaje, setMensaje] = useState('Verificando acceso...')
   const [error, setError] = useState('')
@@ -43,7 +75,13 @@ export default function PaginaVideos() {
         if (controller.signal.aborted) return
         if (data.some((video) => !getYouTubeId(video.url_youtube)))
           throw new Error('No se pudo preparar el catálogo de videos.')
-        setVideos(ordenarVideos(data))
+        const catalogo = ordenarVideos(data)
+        setVideos(catalogo)
+        setVideoActivoId((actual) =>
+          catalogo.some((video) => video.id === actual)
+            ? actual
+            : (catalogo[0]?.id ?? null),
+        )
         setEstado('listo')
       } catch (err) {
         if (controller.signal.aborted) return
@@ -58,14 +96,15 @@ export default function PaginaVideos() {
     return () => controller.abort()
   }, [reintento])
 
+  const videoActivo =
+    videos.find((video) => video.id === videoActivoId) || videos[0]
+  const indiceActivo = videos.findIndex((video) => video.id === videoActivo?.id)
+
   return (
-    <main className="videos-page">
-      <div className="videos-bg-glow" aria-hidden="true" />
+    <main className="videos-page" aria-label="Videos">
       <div className="videos-container">
-        <header className="videos-header">
+        <header className="cinema-brandbar">
           <img src={logoVitaesentia} alt="Vitaesentia" />
-          <h1>Descubre nuestros productos</h1>
-          <p>Conoce más a través de nuestros videos.</p>
         </header>
         {estado === 'cargando' && (
           <div className="videos-feedback" role="status">
@@ -107,29 +146,105 @@ export default function PaginaVideos() {
               </button>
             </section>
           ) : (
-            <div className="videos-catalog">
-              {videos.map((video, index) => (
-                <article className="video-card" key={video.id}>
-                  <div className="video-card-heading">
-                    <span>Video {index + 1}</span>
-                    <h2>{video.titulo}</h2>
+            <div className="cinema-layout">
+              <section
+                className="cinema-screen"
+                aria-labelledby="video-actual-title"
+              >
+                <div className="youtube-frame-wrapper">
+                  <iframe
+                    key={videoActivo.id}
+                    src={
+                      'https://www.youtube.com/embed/' +
+                      getYouTubeId(videoActivo.url_youtube) +
+                      '?rel=0&playsinline=1'
+                    }
+                    title={videoActivo.titulo}
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    allowFullScreen
+                  />
+                </div>
+                <div
+                  className="cinema-screen-caption"
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  <div>
+                    <h2 id="video-actual-title">{videoActivo.titulo}</h2>
                   </div>
-                  <div className="youtube-frame-wrapper">
-                    <iframe
-                      src={
-                        'https://www.youtube.com/embed/' +
-                        getYouTubeId(video.url_youtube) +
-                        '?rel=0'
-                      }
-                      title={video.titulo}
-                      loading="lazy"
-                      referrerPolicy="strict-origin-when-cross-origin"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                      allowFullScreen
-                    />
+                  <span
+                    className="cinema-position"
+                    aria-label={`Video ${indiceActivo + 1} de ${videos.length}`}
+                  >
+                    {String(indiceActivo + 1).padStart(2, '0')}
+                    <span> / {String(videos.length).padStart(2, '0')}</span>
+                  </span>
+                </div>
+              </section>
+              <aside
+                className="cinema-playlist"
+                aria-labelledby="playlist-title"
+              >
+                <div className="playlist-heading">
+                  <div>
+                    <h2 id="playlist-title">Lista de reproducción</h2>
                   </div>
-                </article>
-              ))}
+                  <span className="playlist-count">{videos.length}</span>
+                </div>
+                <ol className="playlist-list">
+                  {videos.map((video, index) => {
+                    const activo = video.id === videoActivo.id
+                    return (
+                      <li key={video.id}>
+                        <button
+                          type="button"
+                          className={`playlist-video${activo ? ' is-active' : ''}`}
+                          aria-pressed={activo}
+                          aria-label={`Reproducir ${video.titulo}`}
+                          onClick={() => setVideoActivoId(video.id)}
+                        >
+                          <span className="playlist-cover">
+                            <PortadaVideo
+                              youtubeId={getYouTubeId(video.url_youtube)}
+                            />
+                            <span
+                              className="playlist-number"
+                              aria-hidden="true"
+                            >
+                              {String(index + 1).padStart(2, '0')}
+                            </span>
+                            {activo && (
+                              <span
+                                className="playlist-play-icon"
+                                aria-hidden="true"
+                              >
+                                <svg
+                                  width="14"
+                                  height="14"
+                                  viewBox="0 0 24 24"
+                                  fill="currentColor"
+                                >
+                                  <path d="m9 5 11 7-11 7z" />
+                                </svg>
+                              </span>
+                            )}
+                          </span>
+                          <span className="playlist-video-copy">
+                            <strong>{video.titulo}</strong>
+                            <span>
+                              {activo ? 'Seleccionado' : 'Ver video'}
+                              <span aria-hidden="true">
+                                {activo ? ' ●' : ' ↗'}
+                              </span>
+                            </span>
+                          </span>
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ol>
+              </aside>
             </div>
           ))}
         <footer className="videos-footer">

@@ -1,5 +1,6 @@
 import sys
 import unittest
+import smtplib
 from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from pathlib import Path
@@ -39,7 +40,9 @@ class RegistroReferidosTests(unittest.TestCase):
         self.verify = self.enterContext(patch.object(qr, 'verificar_colaborador', return_value={'valido': True, 'nombre': 'Colaborador'}))
         self.enterContext(patch.object(qr, 'obtener_geolocalizacion', return_value=('', '')))
         self.save = self.enterContext(patch.object(qr, 'registrar_referido', return_value={'success': True}))
+        self.welcome = self.enterContext(patch.object(qr, 'enviar_correo_bienvenida'))
         self.enterContext(patch('requests.sessions.Session.request', side_effect=AssertionError('No llamar a servicios reales')))
+        self.enterContext(patch('smtplib.SMTP_SSL', side_effect=AssertionError('No enviar correos reales')))
 
     def form(self, ref='OWN'):
         response = self.client.get('/qr?ref=' + ref)
@@ -57,6 +60,7 @@ class RegistroReferidosTests(unittest.TestCase):
         self.assertNotEqual(first['submission_id'], second['submission_id'])
         self.assertTrue(first['submission_token'])
         self.save.assert_not_called()
+        self.welcome.assert_not_called()
 
     def test_success_redirects_with_303_and_no_javascript_navigation(self):
         response = self.client.post('/qr?ref=OWN', data=self.form())
@@ -66,6 +70,46 @@ class RegistroReferidosTests(unittest.TestCase):
         self.assertEqual(response.headers['Cache-Control'], 'no-store')
         self.assertNotIn('window.location.href', response.get_data(as_text=True))
         self.assertEqual(sent['acepto_datos'], 1)
+        self.welcome.assert_called_once_with(
+            'ana@example.invalid', 'Ana', response.headers['Location'],
+        )
+
+    def test_welcome_is_sent_only_after_successful_storage_confirmation(self):
+        events = []
+        self.save.side_effect = lambda data: events.append('sheets') or {'success': True}
+        self.welcome.side_effect = lambda *args: events.append('correo')
+        response = self.client.post('/qr?ref=OWN', data=self.form())
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(events, ['sheets', 'correo'])
+
+    def test_mail_failure_does_not_repeat_storage_or_block_redirect(self):
+        form = self.form()
+        for error in [
+            RuntimeError('Falta SMTP_PASSWORD'),
+            smtplib.SMTPAuthenticationError(535, b'Clave incorrecta'),
+            TimeoutError('SMTP no disponible'),
+            OSError('Sin conexion'),
+        ]:
+            with self.subTest(error=type(error).__name__):
+                self.save.reset_mock()
+                self.welcome.reset_mock()
+                self.welcome.side_effect = error
+                response = self.client.post('/qr?ref=OWN', data=form)
+                self.assertEqual(self.token(response), self.save.call_args.args[0]['video_token'])
+                self.save.assert_called_once()
+                self.welcome.assert_called_once()
+                self.assertEqual(response.headers['Cache-Control'], 'no-store')
+
+    def test_mail_error_log_does_not_expose_secrets_or_personal_link(self):
+        self.welcome.side_effect = RuntimeError('SMTP_PASSWORD=secreto-no-publicar')
+        with patch.object(self.app.logger, 'warning') as warning:
+            response = self.client.post('/qr?ref=OWN', data=self.form())
+        warning.assert_called_once()
+        logged = warning.call_args.args[0] % warning.call_args.args[1:]
+        self.assertIn('RuntimeError', logged)
+        self.assertNotIn('secreto-no-publicar', logged)
+        self.assertNotIn('ana@example.invalid', logged)
+        self.assertNotIn(self.token(response), logged)
 
     def test_same_submission_keeps_both_ids_and_returns_one_stored_record(self):
         form, rows = self.form(), {}
@@ -107,12 +151,14 @@ class RegistroReferidosTests(unittest.TestCase):
         self.save.side_effect = save
         response = self.client.post('/qr?ref=OWN', data=form)
         self.assertEqual(response.status_code, 502)
+        self.welcome.assert_not_called()
         self.assertNotIn('Location', response.headers)
         retry = Inputs(response.get_data(as_text=True)).values
         self.assertEqual(retry, form)
         success = self.client.post('/qr?ref=OWN', data=retry)
         self.assertEqual(self.token(success), rows[form['submission_id']]['video_token'])
         self.assertEqual(len(rows), 1)
+        self.welcome.assert_called_once_with('ana@example.invalid', 'Ana', success.headers['Location'])
 
     def test_storage_errors_never_redirect_and_keep_same_form(self):
         form = self.form()
@@ -123,11 +169,14 @@ class RegistroReferidosTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 502)
                 self.assertNotIn('Location', response.headers)
                 self.assertEqual(Inputs(response.get_data(as_text=True)).values, form)
+        self.welcome.assert_not_called()
 
     def test_duplicate_uses_token_returned_by_storage(self):
         existing = 'e' * 43
         self.save.return_value = {'success': True, 'duplicate': True, 'video_token': existing}
-        self.assertEqual(self.token(self.client.post('/qr?ref=OWN', data=self.form())), existing)
+        response = self.client.post('/qr?ref=OWN', data=self.form())
+        self.assertEqual(self.token(response), existing)
+        self.welcome.assert_called_once_with('ana@example.invalid', 'Ana', response.headers['Location'])
 
     def test_invalid_fields_do_not_write_and_keep_submission_id(self):
         for field in ['nombre', 'apellido', 'email', 'telefono', 'acepto_datos']:
@@ -137,6 +186,7 @@ class RegistroReferidosTests(unittest.TestCase):
             self.assertEqual(response.status_code, 400)
             self.assertEqual(Inputs(response.get_data(as_text=True)).values['submission_id'], form['submission_id'])
         self.save.assert_not_called()
+        self.welcome.assert_not_called()
 
     def test_unsigned_tampered_or_cross_invitation_submissions_do_not_write(self):
         original = self.form()
