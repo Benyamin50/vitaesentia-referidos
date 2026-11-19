@@ -13,11 +13,12 @@ RESEND_TIMEOUT = 10
 def enviar_correo_bienvenida(email_destino, nombre_referido, url_videos):
     """Envía el enlace personal por HTTPS con Resend; propaga los errores al llamador."""
     api_key = os.environ.get('RESEND_API_KEY', '').strip()
-    remitente = os.environ.get('RESEND_FROM', '').strip()
+    remitente = (
+        os.environ.get('RESEND_FROM', '').strip()
+        or 'Vitaesentia <onboarding@resend.dev>'
+    )
     if not api_key:
         raise RuntimeError('Falta configurar RESEND_API_KEY')
-    if not remitente:
-        raise RuntimeError('Falta configurar RESEND_FROM con el remitente verificado')
 
     destino = email_destino.strip()
     if '\r' in remitente or '\n' in remitente:

@@ -82,11 +82,17 @@ class MailerTests(unittest.TestCase):
             mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
         self.post.assert_not_called()
 
-    def test_missing_sender_never_sends_http_request(self):
-        os.environ.pop('RESEND_FROM', None)
-        with self.assertRaisesRegex(RuntimeError, 'RESEND_FROM'):
-            mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
-        self.post.assert_not_called()
+    def test_missing_or_blank_sender_uses_default(self):
+        for sender in (None, '', '   '):
+            with self.subTest(sender=sender):
+                if sender is None:
+                    os.environ.pop('RESEND_FROM', None)
+                else:
+                    os.environ['RESEND_FROM'] = sender
+                mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
+                self.assertEqual(
+                    self.payload()['from'], 'Vitaesentia <onboarding@resend.dev>'
+                )
 
     def test_invalid_recipients_and_header_injection_never_send_http_request(self):
         for address in ['', 'sin-arroba', '@dominio.invalid', 'ana@', 'ana@example.invalid\r\nBcc: otro@example.invalid']:
