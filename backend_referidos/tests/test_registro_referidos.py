@@ -1,6 +1,6 @@
 import sys
+import os
 import unittest
-import smtplib
 from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from pathlib import Path
@@ -14,6 +14,7 @@ from flask import Flask
 from requests import HTTPError, Timeout
 from routes import qr
 import sheets_api
+import mailer
 
 
 class Inputs(HTMLParser):
@@ -42,7 +43,6 @@ class RegistroReferidosTests(unittest.TestCase):
         self.save = self.enterContext(patch.object(qr, 'registrar_referido', return_value={'success': True}))
         self.welcome = self.enterContext(patch.object(qr, 'enviar_correo_bienvenida'))
         self.enterContext(patch('requests.sessions.Session.request', side_effect=AssertionError('No llamar a servicios reales')))
-        self.enterContext(patch('smtplib.SMTP_SSL', side_effect=AssertionError('No enviar correos reales')))
 
     def form(self, ref='OWN'):
         response = self.client.get('/qr?ref=' + ref)
@@ -82,12 +82,42 @@ class RegistroReferidosTests(unittest.TestCase):
         self.assertEqual(response.status_code, 303)
         self.assertEqual(events, ['sheets', 'correo'])
 
+    def test_registration_sends_canonical_link_through_resend(self):
+        self.welcome.side_effect = mailer.enviar_correo_bienvenida
+        with patch.dict(os.environ, {
+            'RESEND_API_KEY': 're_test_api_key',
+            'RESEND_FROM': 'Vitaesentia <verificado@example.invalid>',
+        }), patch.object(mailer.requests, 'post') as post:
+            post.return_value.status_code = 200
+            post.return_value.json.return_value = {'id': 'correo-test'}
+            response = self.client.post('/qr?ref=OWN', data=self.form())
+        self.assertEqual(response.status_code, 303)
+        payload = post.call_args.kwargs['json']
+        self.assertEqual(payload['to'], ['ana@example.invalid'])
+        self.assertIn(response.headers['Location'], payload['text'])
+        self.assertIn(response.headers['Location'], payload['html'])
+        self.save.assert_called_once()
+        post.assert_called_once()
+
+    def test_resend_rejection_still_finishes_registration(self):
+        self.welcome.side_effect = mailer.enviar_correo_bienvenida
+        with patch.dict(os.environ, {
+            'RESEND_API_KEY': 're_test_api_key',
+            'RESEND_FROM': 'Vitaesentia <verificado@example.invalid>',
+        }), patch.object(mailer.requests, 'post') as post:
+            post.return_value.raise_for_status.side_effect = HTTPError('HTTP 401')
+            response = self.client.post('/qr?ref=OWN', data=self.form())
+        self.assertEqual(self.token(response), self.save.call_args.args[0]['video_token'])
+        self.save.assert_called_once()
+        post.assert_called_once()
+        post.return_value.json.assert_not_called()
+
     def test_mail_failure_does_not_repeat_storage_or_block_redirect(self):
         form = self.form()
         for error in [
-            RuntimeError('Falta SMTP_PASSWORD'),
-            smtplib.SMTPAuthenticationError(535, b'Clave incorrecta'),
-            TimeoutError('SMTP no disponible'),
+            RuntimeError('Falta RESEND_API_KEY'),
+            HTTPError('HTTP 401'),
+            Timeout('Resend no disponible'),
             OSError('Sin conexion'),
         ]:
             with self.subTest(error=type(error).__name__):
@@ -101,7 +131,7 @@ class RegistroReferidosTests(unittest.TestCase):
                 self.assertEqual(response.headers['Cache-Control'], 'no-store')
 
     def test_mail_error_log_does_not_expose_secrets_or_personal_link(self):
-        self.welcome.side_effect = RuntimeError('SMTP_PASSWORD=secreto-no-publicar')
+        self.welcome.side_effect = RuntimeError('RESEND_API_KEY=secreto-no-publicar')
         with patch.object(self.app.logger, 'warning') as warning:
             response = self.client.post('/qr?ref=OWN', data=self.form())
         warning.assert_called_once()

@@ -1,33 +1,36 @@
 import os
-import smtplib
-import ssl
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
-from email.utils import formataddr, formatdate, make_msgid, parseaddr
+from email.utils import formataddr, parseaddr
 from html import escape
 from urllib.parse import urlsplit
 
+import requests
 
-SMTP_HOST = 'cp7182.webempresa.eu'
-SMTP_PORT = 465
-SMTP_USER = 'vitaesentiaref@vitaesentia.com'
-SMTP_TIMEOUT = 10
+
+RESEND_API_URL = 'https://api.resend.com/emails'
+RESEND_TIMEOUT = 10
 
 
 def enviar_correo_bienvenida(email_destino, nombre_referido, url_videos):
-    """Envía el enlace personal por SMTP SSL; propaga los errores al llamador."""
-    password = os.environ.get('SMTP_PASSWORD')
-    if not password:
-        raise RuntimeError('Falta configurar SMTP_PASSWORD')
+    """Envía el enlace personal por HTTPS con Resend; propaga los errores al llamador."""
+    api_key = os.environ.get('RESEND_API_KEY', '').strip()
+    remitente = os.environ.get('RESEND_FROM', '').strip()
+    if not api_key:
+        raise RuntimeError('Falta configurar RESEND_API_KEY')
+    if not remitente:
+        raise RuntimeError('Falta configurar RESEND_FROM con el remitente verificado')
 
     destino = email_destino.strip()
-    if (
-        '\r' in destino or '\n' in destino
-        or parseaddr(destino)[1] != destino
-        or destino.count('@') != 1
-        or not all(destino.split('@'))
-    ):
-        raise ValueError('Dirección de correo inválida')
+    if '\r' in remitente or '\n' in remitente:
+        raise ValueError('Remitente inválido')
+    nombre_remitente, email_remitente = parseaddr(remitente)
+    for direccion in (destino, email_remitente):
+        if (
+            '\r' in direccion or '\n' in direccion
+            or parseaddr(direccion)[1] != direccion
+            or direccion.count('@') != 1
+            or not all(direccion.split('@'))
+        ):
+            raise ValueError('Dirección de correo inválida')
     url = urlsplit(url_videos)
     if url.scheme not in ('https', 'http') or not url.netloc:
         raise ValueError('La URL de los videos debe ser absoluta')
@@ -77,22 +80,30 @@ def enviar_correo_bienvenida(email_destino, nombre_referido, url_videos):
 </body>
 </html>"""
 
-    mensaje = MIMEMultipart('alternative')
-    mensaje['Subject'] = 'Tu acceso a los videos de Vitaesentia'
-    mensaje['From'] = formataddr(('Vitaesentia', SMTP_USER))
-    mensaje['To'] = destino
-    mensaje['Date'] = formatdate(usegmt=True)
-    mensaje['Message-ID'] = make_msgid(domain='vitaesentia.com')
-    mensaje.attach(MIMEText(texto, 'plain', 'utf-8'))
-    mensaje.attach(MIMEText(html, 'html', 'utf-8'))
-
-    with smtplib.SMTP_SSL(
-        host=SMTP_HOST,
-        port=SMTP_PORT,
-        context=ssl.create_default_context(),
-        timeout=SMTP_TIMEOUT,
-    ) as smtp:
-        smtp.login(SMTP_USER, password)
-        rechazados = smtp.send_message(mensaje, from_addr=SMTP_USER, to_addrs=[destino])
-        if rechazados:
-            raise smtplib.SMTPRecipientsRefused(rechazados)
+    response = requests.post(
+        RESEND_API_URL,
+        headers={
+            'Authorization': f'Bearer {api_key}',
+            'accept': 'application/json',
+            'content-type': 'application/json',
+        },
+        json={
+            'from': formataddr((nombre_remitente or 'Vitaesentia', email_remitente)),
+            'to': [destino],
+            'subject': 'Tu acceso a los videos de Vitaesentia',
+            'html': html,
+            'text': texto,
+        },
+        timeout=RESEND_TIMEOUT,
+        allow_redirects=False,
+    )
+    response.raise_for_status()
+    if not 200 <= response.status_code < 300:
+        raise ValueError('Resend no confirmó la aceptación del correo')
+    resultado = response.json()
+    if (
+        not isinstance(resultado, dict)
+        or not isinstance(resultado.get('id'), str)
+        or not resultado['id'].strip()
+    ):
+        raise ValueError('Resend no devolvió un identificador de mensaje')

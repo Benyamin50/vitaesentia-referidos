@@ -1,12 +1,12 @@
 import os
-import smtplib
-import ssl
 import sys
 import unittest
 from html import escape
 from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import patch
+
+from requests import ConnectionError, HTTPError, Timeout
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import mailer
@@ -25,50 +25,42 @@ class Enlaces(HTMLParser):
 
 class MailerTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, {'SMTP_PASSWORD': 'test-smtp-password'}))
-        self.ssl_client = self.enterContext(patch.object(mailer.smtplib, 'SMTP_SSL'))
-        self.smtp = self.ssl_client.return_value.__enter__.return_value
-        self.smtp.send_message.return_value = {}
+        self.enterContext(patch.dict(os.environ, {
+            'RESEND_API_KEY': 're_test_api_key',
+            'RESEND_FROM': 'Vitaesentia <verificado@example.invalid>',
+        }))
+        self.post = self.enterContext(patch.object(mailer.requests, 'post'))
+        self.response = self.post.return_value
+        self.response.status_code = 200
+        self.response.json.return_value = {'id': 'correo-aceptado-resend'}
         self.url = 'https://www.vitaesentia.com/vitaesentiaref/videos-referidos?token=test-token&origen=correo'
 
-    def mensaje(self):
-        return self.smtp.send_message.call_args.args[0]
+    def payload(self):
+        return self.post.call_args.kwargs['json']
 
-    def cuerpo(self, tipo):
-        return next(
-            parte.get_payload(decode=True).decode('utf-8')
-            for parte in self.mensaje().walk()
-            if parte.get_content_type() == tipo
-        )
-
-    def test_uses_authenticated_smtp_ssl_with_certificate_validation(self):
+    def test_sends_json_to_resend_over_https_with_bearer_key_in_header_only(self):
         mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
-        self.ssl_client.assert_called_once()
-        kwargs = self.ssl_client.call_args.kwargs
-        self.assertEqual(kwargs['host'], 'cp7182.webempresa.eu')
-        self.assertEqual(kwargs['port'], 465)
-        self.assertEqual(kwargs['timeout'], 10)
-        self.assertIsInstance(kwargs['context'], ssl.SSLContext)
-        self.assertEqual(kwargs['context'].verify_mode, ssl.CERT_REQUIRED)
-        self.assertTrue(kwargs['context'].check_hostname)
-        self.smtp.login.assert_called_once_with('vitaesentiaref@vitaesentia.com', 'test-smtp-password')
-        self.assertEqual(self.smtp.send_message.call_args.kwargs, {
-            'from_addr': 'vitaesentiaref@vitaesentia.com',
-            'to_addrs': ['ana@example.invalid'],
+        self.post.assert_called_once()
+        self.assertEqual(self.post.call_args.args, ('https://api.resend.com/emails',))
+        kwargs = self.post.call_args.kwargs
+        self.assertEqual(kwargs['headers'], {
+            'Authorization': 'Bearer re_test_api_key',
+            'accept': 'application/json',
+            'content-type': 'application/json',
         })
-        self.ssl_client.return_value.__exit__.assert_called_once()
+        self.assertEqual(kwargs['timeout'], 10)
+        self.assertFalse(kwargs['allow_redirects'])
+        self.assertNotIn('verify', kwargs)
+        self.assertEqual(self.payload()['from'], 'Vitaesentia <verificado@example.invalid>')
+        self.assertEqual(self.payload()['to'], ['ana@example.invalid'])
+        self.assertNotIn('re_test_api_key', str(self.payload()))
+        self.response.raise_for_status.assert_called_once()
 
-    def test_html_and_plain_text_contain_same_personal_link(self):
+    def test_preserves_html_design_and_plain_text_personal_link(self):
         mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
-        message = self.mensaje()
-        self.assertEqual(message.get_content_type(), 'multipart/alternative')
-        self.assertEqual(message['To'], 'ana@example.invalid')
-        self.assertEqual(message['From'], 'Vitaesentia <vitaesentiaref@vitaesentia.com>')
-        self.assertIn('Vitaesentia', message['Subject'])
-        self.assertTrue(message['Date'])
-        self.assertTrue(message['Message-ID'])
-        html = self.cuerpo('text/html')
-        plain = self.cuerpo('text/plain')
+        payload = self.payload()
+        self.assertEqual(payload['subject'], 'Tu acceso a los videos de Vitaesentia')
+        html, plain = payload['html'], payload['text']
         self.assertIn('Hola, Ana', html)
         self.assertIn('Hola, Ana', plain)
         self.assertIn(self.url, plain)
@@ -76,47 +68,83 @@ class MailerTests(unittest.TestCase):
         self.assertIn('#0056B3', html)
         self.assertIn(escape(self.url, quote=True), html)
         self.assertEqual(Enlaces(html).urls, [self.url, self.url])
-        self.assertNotIn('test-smtp-password', message.as_string())
 
     def test_name_is_escaped_in_html_without_modifying_plain_text(self):
         name = '<script>alert("x")</script> & Ana'
         mailer.enviar_correo_bienvenida('ana@example.invalid', name, self.url)
-        self.assertIn(escape(name), self.cuerpo('text/html'))
-        self.assertNotIn('<script>', self.cuerpo('text/html'))
-        self.assertIn(name, self.cuerpo('text/plain'))
+        self.assertIn(escape(name), self.payload()['html'])
+        self.assertNotIn('<script>', self.payload()['html'])
+        self.assertIn(name, self.payload()['text'])
 
-    def test_missing_password_never_opens_smtp_connection(self):
-        os.environ.pop('SMTP_PASSWORD', None)
-        with self.assertRaisesRegex(RuntimeError, 'SMTP_PASSWORD'):
+    def test_missing_api_key_never_sends_http_request(self):
+        os.environ.pop('RESEND_API_KEY', None)
+        with self.assertRaisesRegex(RuntimeError, 'RESEND_API_KEY'):
             mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
-        self.ssl_client.assert_not_called()
+        self.post.assert_not_called()
 
-    def test_header_injection_and_invalid_addresses_never_open_smtp(self):
+    def test_missing_sender_never_sends_http_request(self):
+        os.environ.pop('RESEND_FROM', None)
+        with self.assertRaisesRegex(RuntimeError, 'RESEND_FROM'):
+            mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
+        self.post.assert_not_called()
+
+    def test_invalid_recipients_and_header_injection_never_send_http_request(self):
         for address in ['', 'sin-arroba', '@dominio.invalid', 'ana@', 'ana@example.invalid\r\nBcc: otro@example.invalid']:
             with self.subTest(address=address), self.assertRaises(ValueError):
                 mailer.enviar_correo_bienvenida(address, 'Ana', self.url)
-        self.ssl_client.assert_not_called()
+        self.post.assert_not_called()
 
-    def test_invalid_urls_are_rejected_before_smtp(self):
+    def test_invalid_sender_never_sends_http_request(self):
+        for sender in ['no-es-un-correo', 'Vitaesentia <invalido>', 'Vitaesentia <ana@example.invalid>\r\nBcc: otro@example.invalid']:
+            os.environ['RESEND_FROM'] = sender
+            with self.subTest(sender=sender), self.assertRaises(ValueError):
+                mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
+        self.post.assert_not_called()
+
+    def test_sender_accepts_address_only_or_configured_display_name(self):
+        for configured, expected in [
+            ('verificado@example.invalid', 'Vitaesentia <verificado@example.invalid>'),
+            ('Equipo Vitaesentia <verificado@example.invalid>', 'Equipo Vitaesentia <verificado@example.invalid>'),
+        ]:
+            os.environ['RESEND_FROM'] = configured
+            mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
+            self.assertEqual(self.payload()['from'], expected)
+
+    def test_invalid_urls_never_send_http_request(self):
         for url in ['javascript:alert(1)', '/videos-referidos', 'https:///sin-dominio']:
             with self.subTest(url=url), self.assertRaises(ValueError):
                 mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', url)
-        self.ssl_client.assert_not_called()
+        self.post.assert_not_called()
 
-    def test_smtp_failures_propagate_without_retrying(self):
-        self.smtp.login.side_effect = smtplib.SMTPAuthenticationError(535, b'Clave incorrecta')
-        with self.assertRaises(smtplib.SMTPAuthenticationError):
-            mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
-        self.smtp.login.assert_called_once()
-        self.smtp.send_message.assert_not_called()
+    def test_http_errors_propagate_without_retrying_or_reading_json(self):
+        for status in [400, 401, 403, 429, 500]:
+            self.post.reset_mock()
+            self.response.raise_for_status.side_effect = HTTPError(f'HTTP {status}')
+            with self.subTest(status=status), self.assertRaises(HTTPError):
+                mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
+            self.post.assert_called_once()
+            self.response.json.assert_not_called()
 
-    def test_sending_failure_is_not_reported_as_success(self):
-        self.smtp.send_message.side_effect = smtplib.SMTPServerDisconnected('Desconectado')
-        with self.assertRaises(smtplib.SMTPServerDisconnected):
-            mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
-        self.smtp.send_message.assert_called_once()
+    def test_network_errors_propagate_without_retrying(self):
+        for error in [Timeout('Tiempo agotado'), ConnectionError('Sin conexión')]:
+            self.post.reset_mock()
+            self.post.side_effect = error
+            with self.subTest(error=type(error).__name__), self.assertRaises(type(error)):
+                mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
+            self.post.assert_called_once()
 
-    def test_refused_recipient_is_reported_as_failure(self):
-        self.smtp.send_message.return_value = {'ana@example.invalid': (550, b'Rechazado')}
-        with self.assertRaises(smtplib.SMTPRecipientsRefused):
+    def test_redirects_are_not_treated_as_success(self):
+        for status in [301, 302, 307]:
+            self.response.status_code = status
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
+        self.response.json.assert_not_called()
+
+    def test_invalid_or_unconfirmed_responses_are_rejected(self):
+        for body in [None, [], {}, {'id': ''}, {'id': 123}, {'error': 'No aceptado'}]:
+            self.response.json.return_value = body
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
+        self.response.json.side_effect = ValueError('JSON inválido')
+        with self.assertRaises(ValueError):
             mailer.enviar_correo_bienvenida('ana@example.invalid', 'Ana', self.url)
